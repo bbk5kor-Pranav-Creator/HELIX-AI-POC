@@ -6,8 +6,72 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-MAX_ANALYSIS_PAYLOAD_BYTES = 1_000_000
-Assessment = Literal[
+InterviewStatus = Literal["in_progress", "completed", "failed"]
+MessageRole = Literal["assistant", "user"]
+
+
+class InterviewSessionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    employee_id: str = Field(min_length=1)
+    knowledge_source_id: UUID
+    source_type: str = Field(min_length=1)
+    source_title_snapshot: str = Field(min_length=1)
+    source_content_snapshot: str = Field(min_length=1)
+
+    @field_validator("employee_id", "source_type", "source_title_snapshot")
+    @classmethod
+    def reject_blank_values(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Value must not be blank.")
+        return value
+
+    @field_validator("source_content_snapshot")
+    @classmethod
+    def reject_blank_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Source content must not be blank.")
+        return value
+
+
+class InterviewStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: InterviewStatus
+
+
+class InterviewMessageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sequence_number: int = Field(ge=0, strict=True)
+    role: MessageRole
+    content: str = Field(min_length=1, strict=True)
+
+    @field_validator("content")
+    @classmethod
+    def reject_blank_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Message content must not be blank.")
+        return value
+
+
+class InterviewAnalysisInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    analysis: dict
+
+    @field_validator("analysis")
+    @classmethod
+    def ensure_json_serializable(cls, value: dict) -> dict:
+        try:
+            json.dumps(value, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Analysis must contain valid JSON data.") from error
+        return value
+
+
+MAX_LEGACY_ANALYSIS_PAYLOAD_BYTES = 1_000_000
+LegacyAssessment = Literal[
     "understood",
     "partially_understood",
     "not_understood",
@@ -15,26 +79,26 @@ Assessment = Literal[
 ]
 
 
-class AnalysisModel(BaseModel):
+class LegacyAnalysisModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class KnowledgeSourceSnapshot(AnalysisModel):
+class KnowledgeSourceSnapshot(LegacyAnalysisModel):
     knowledge_source_id_snapshot: UUID
     source_title_snapshot: str = Field(min_length=1, max_length=500)
 
 
-class InterviewAnalysisEvidence(AnalysisModel):
+class LegacyInterviewAnalysisEvidence(LegacyAnalysisModel):
     question_id: UUID
     answer_id: UUID
     answer_excerpt: str = Field(min_length=1, max_length=2_000)
     supporting_knowledge_sources: list[KnowledgeSourceSnapshot] = Field(max_length=20)
 
 
-class AssessmentDimension(AnalysisModel):
-    assessment: Assessment
+class AssessmentDimension(LegacyAnalysisModel):
+    assessment: LegacyAssessment
     rationale: str = Field(min_length=1, max_length=2_000)
-    evidence: list[InterviewAnalysisEvidence] = Field(max_length=50)
+    evidence: list[LegacyInterviewAnalysisEvidence] = Field(max_length=50)
 
     @model_validator(mode="after")
     def require_evidence_for_assessment(self):
@@ -49,7 +113,7 @@ class AssessmentDimension(AnalysisModel):
         return self
 
 
-class InterviewAnalysisDimensions(AnalysisModel):
+class InterviewAnalysisDimensions(LegacyAnalysisModel):
     process_understanding: AssessmentDimension
     role_clarity: AssessmentDimension
     workflow_knowledge: AssessmentDimension
@@ -57,9 +121,9 @@ class InterviewAnalysisDimensions(AnalysisModel):
     knowledge_gaps: AssessmentDimension
 
 
-class AnalysisFinding(AnalysisModel):
+class LegacyAnalysisFinding(LegacyAnalysisModel):
     statement: str = Field(min_length=1, max_length=2_000)
-    evidence: list[InterviewAnalysisEvidence] = Field(max_length=50)
+    evidence: list[LegacyInterviewAnalysisEvidence] = Field(max_length=50)
     related_question_ids: list[UUID] = Field(max_length=100)
 
     @model_validator(mode="after")
@@ -69,27 +133,27 @@ class AnalysisFinding(AnalysisModel):
         return self
 
 
-class RecommendedFollowUpQuestion(AnalysisModel):
+class RecommendedFollowUpQuestion(LegacyAnalysisModel):
     question_text: str = Field(min_length=1, max_length=2_000)
     rationale: str = Field(min_length=1, max_length=2_000)
     related_question_ids: list[UUID] = Field(min_length=1, max_length=100)
-    evidence: list[InterviewAnalysisEvidence] = Field(max_length=50)
+    evidence: list[LegacyInterviewAnalysisEvidence] = Field(max_length=50)
 
 
-class ProviderModelMetadata(AnalysisModel):
+class ProviderModelMetadata(LegacyAnalysisModel):
     provider: str = Field(min_length=1, max_length=64)
     model: str = Field(min_length=1, max_length=128)
     prompt_version: str = Field(min_length=1, max_length=64)
 
 
-class InterviewAnalysis(AnalysisModel):
+class InterviewAnalysis(LegacyAnalysisModel):
     schema_version: Literal["1.0"]
     session_id: UUID
     summary: str = Field(min_length=1, max_length=4_000)
     dimensions: InterviewAnalysisDimensions
-    strengths: list[AnalysisFinding] = Field(max_length=50)
-    improvement_areas: list[AnalysisFinding] = Field(max_length=50)
-    identified_gaps: list[AnalysisFinding] = Field(max_length=50)
+    strengths: list[LegacyAnalysisFinding] = Field(max_length=50)
+    improvement_areas: list[LegacyAnalysisFinding] = Field(max_length=50)
+    identified_gaps: list[LegacyAnalysisFinding] = Field(max_length=50)
     recommended_follow_up_questions: list[RecommendedFollowUpQuestion] = Field(
         max_length=30
     )
@@ -105,15 +169,15 @@ class InterviewAnalysis(AnalysisModel):
 
 
 def parse_interview_analysis(value) -> InterviewAnalysis:
-    analysis = InterviewAnalysis.model_validate(value)
+    parsed = InterviewAnalysis.model_validate(value)
     serialized = json.dumps(
-        analysis.model_dump(mode="json"),
+        parsed.model_dump(mode="json"),
         ensure_ascii=False,
         allow_nan=False,
     ).encode("utf-8")
-    if len(serialized) > MAX_ANALYSIS_PAYLOAD_BYTES:
+    if len(serialized) > MAX_LEGACY_ANALYSIS_PAYLOAD_BYTES:
         raise ValueError("Interview analysis exceeds the 1 MB payload limit.")
-    return analysis
+    return parsed
 
 
 def validate_analysis_evidence(

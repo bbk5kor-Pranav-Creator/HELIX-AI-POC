@@ -12,8 +12,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 import knowledge_store
-import interview_routes
 import public_link_routes
+from interview import repository
+from interview.routes import router as interview_v2_router
 from knowledge_routes import create_access_token, router as knowledge_router
 
 
@@ -974,11 +975,12 @@ class PublicLinkPreviewRouteTests(unittest.TestCase):
         self.database_path.start()
         self.addCleanup(self.database_path.stop)
         knowledge_store.initialize_database()
+        repository.initialize_database()
 
         app = FastAPI()
         app.include_router(public_link_routes.router)
         app.include_router(knowledge_router)
-        app.include_router(interview_routes.router)
+        app.include_router(interview_v2_router)
         self.client = TestClient(app)
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
@@ -1206,23 +1208,12 @@ class PublicLinkPreviewRouteTests(unittest.TestCase):
         employee_headers = {
             "Authorization": f"Bearer {create_access_token('employee@example.test', 'Employee')}"
         }
-        session_response = self.client.post(
-            "/api/interviews/sessions",
+        picker = self.client.get(
+            "/api/interview/v2/knowledge?category=Public%20URL",
             headers=employee_headers,
-            json={"category_id": "public-link"},
         )
-        self.assertEqual(session_response.status_code, 201, session_response.text)
-        employee_response = self.client.post(
-            "/api/knowledge/interview-context",
-            headers=employee_headers,
-            json={
-                "session_id": session_response.json()["session"]["id"],
-                "category_id": "public-link",
-            },
-        )
-        self.assertEqual(employee_response.status_code, 200, employee_response.text)
-        self.assertEqual(employee_response.json()["chunks"][0]["source_id"], body["source"]["id"])
-        self.assertIn(edited_text, employee_response.json()["sources"][0]["content"])
+        self.assertEqual(picker.status_code, 200, picker.text)
+        self.assertIn(body["source"]["id"], {item["id"] for item in picker.json()["items"]})
         generate.assert_not_called()
 
     def test_existing_crud_keeps_public_link_type_and_metadata(self):

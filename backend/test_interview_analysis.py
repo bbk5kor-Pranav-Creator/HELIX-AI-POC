@@ -1,12 +1,8 @@
 import copy
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 from uuid import uuid4
 
-import knowledge_store
-from interview_analysis import (
+from interview.schemas import (
     InterviewAnalysis,
     parse_interview_analysis,
     validate_analysis_evidence,
@@ -16,28 +12,27 @@ from pydantic import ValidationError
 
 class InterviewAnalysisContractTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.database = Path(self.directory.name) / "interviews.db"
-        database = patch.object(knowledge_store, "DATABASE_PATH", self.database)
-        database.start()
-        self.addCleanup(database.stop)
-        self.addCleanup(self.directory.cleanup)
-        knowledge_store.initialize_database()
-        self.session = knowledge_store.create_interview_session("employee@example.test")
-        source = knowledge_store.save_text(
-            "Approval Process", "The manager reviews requests before approval.",
-            source_type="Public Link",
-        )
-        self.question = knowledge_store.add_interview_question(
-            self.session["id"], "Who reviews a request?", [source["id"]]
-        )
-        self.answer = knowledge_store.record_interview_answer(
-            self.question["id"], "The manager reviews the request before approval."
-        )
-        self.session_details = knowledge_store.get_interview_session_details(
-            self.session["id"]
-        )
-        self.source_snapshot = self.question["knowledge_sources"][0]
+        session_id = str(uuid4())
+        question_id = str(uuid4())
+        answer_id = str(uuid4())
+        self.source_snapshot = {
+            "knowledge_source_id_snapshot": str(uuid4()),
+            "source_title_snapshot": "Approval Process",
+        }
+        self.answer = {
+            "id": answer_id,
+            "answer_text": "The manager reviews the request before approval.",
+        }
+        self.question = {"id": question_id}
+        self.session = {"id": session_id}
+        self.session_details = {
+            "id": session_id,
+            "questions": [{
+                "id": question_id,
+                "answers": [self.answer],
+                "knowledge_sources": [self.source_snapshot],
+            }],
+        }
 
     def _evidence(self):
         return {
@@ -168,15 +163,19 @@ class InterviewAnalysisContractTests(unittest.TestCase):
             validate_analysis_evidence(payload, self.session_details)
 
         payload = self._payload()
-        second_question = knowledge_store.add_interview_question(
-            self.session["id"], "What happens next?"
-        )
-        second_answer = knowledge_store.record_interview_answer(
-            second_question["id"], "A different response."
-        )
+        second_question_id = str(uuid4())
+        second_answer_id = str(uuid4())
+        self.session_details["questions"].append({
+            "id": second_question_id,
+            "answers": [{
+                "id": second_answer_id,
+                "answer_text": "A different response.",
+            }],
+            "knowledge_sources": [],
+        })
         payload["dimensions"]["process_understanding"]["evidence"][0][
             "answer_id"
-        ] = second_answer["id"]
+        ] = second_answer_id
         with self.assertRaisesRegex(ValueError, "answer does not belong"):
             validate_analysis_evidence(payload, self.session_details)
 

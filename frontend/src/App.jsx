@@ -4,7 +4,7 @@ import AdminDashboard from './pages/AdminDashboard';
 import EmployeeDashboard from './pages/EmployeeDashboard';
 import ProcessUnderstanding from './pages/ProcessUnderstanding';
 import KnowledgeTransfer from './pages/KnowledgeTransfer';
-import AIInterviewStudio from './pages/AIInterviewStudio';
+import AIInterviewStudio from './features/interview/AIInterviewStudio';
 import EmployeeDashboardAnalytics from './pages/EmployeeDashboardAnalytics';
 import { getEmployeeSession } from './utils/auth';
 

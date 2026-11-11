@@ -40,12 +40,6 @@ class TextSubmission(BaseModel):
     notes: str = Field(default="", max_length=10_000)
 
 
-class InterviewContextRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    session_id: UUID
-    category_id: str = Field(min_length=1, max_length=64)
-
-
 class DocumentSaveBatch(BaseModel):
     documents: list[object] = Field(
         ..., min_length=1, max_length=MAX_DOCUMENT_SAVE_BATCH_SIZE
@@ -427,31 +421,3 @@ def delete_source(source_id: UUID, _user=Depends(require_admin)):
     return {"success": True, "source_id": str(source_id)}
 
 
-@router.post("/api/knowledge/interview-context")
-def get_interview_context(
-    request: InterviewContextRequest, user=Depends(require_employee)
-):
-    session = knowledge_store.get_interview_session(str(request.session_id))
-    if session is None or session["employee_id"] != user["sub"]:
-        raise HTTPException(status_code=404, detail="Interview session not found.")
-    if session.get("category_id") != request.category_id:
-        raise HTTPException(
-            status_code=409,
-            detail="The selected category does not match this interview session.",
-        )
-    try:
-        context = knowledge_store.get_interview_category_context(
-            str(request.session_id), request.category_id
-        )
-    except knowledge_store.InterviewSessionNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Interview session not found.") from error
-    except knowledge_store.InterviewSessionConflictError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    if not context["chunks"]:
-        raise HTTPException(
-            status_code=404,
-            detail="No selected category knowledge is currently available.",
-        )
-    return context

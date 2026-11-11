@@ -15,9 +15,10 @@ from fastapi.testclient import TestClient
 
 import docupedia_routes
 import document_extractor
-import interview_routes
 import knowledge_routes
 import knowledge_store
+from interview import repository
+from interview.routes import router as interview_v2_router
 from test_document_upload_routes import GeneratedStream, _docx_bytes, _pdf_bytes
 
 
@@ -39,9 +40,10 @@ class DocupediaRouteTests(unittest.TestCase):
         secret_patch.start()
         self.addCleanup(secret_patch.stop)
         knowledge_store.initialize_database()
+        repository.initialize_database()
         self.app = FastAPI()
         self.app.include_router(knowledge_routes.router)
-        self.app.include_router(interview_routes.router)
+        self.app.include_router(interview_v2_router)
         self.app.include_router(docupedia_routes.router)
         self.client = TestClient(self.app)
         self.addCleanup(self.client.close)
@@ -264,15 +266,11 @@ class DocupediaRouteTests(unittest.TestCase):
         self.assertEqual(body["source"]["original_text"], "")
         self.assertEqual(body["source"]["filename"], "procedure.txt")
         self.assertEqual(body["structured_document"], self.structured)
-        categories = self.client.get(
-            "/api/interviews/categories", headers=self.employee
-        ).json()["categories"]
-        self.assertNotIn("docupedia", {category["id"] for category in categories})
-        employee = self.client.post(
-            "/api/interviews/sessions", json={"category_id": "docupedia"},
-            headers=self.employee,
+        picker = self.client.get(
+            "/api/interview/v2/knowledge?category=Docs", headers=self.employee
         )
-        self.assertEqual(employee.status_code, 409)
+        self.assertEqual(picker.status_code, 200, picker.text)
+        self.assertNotIn(source["id"], {item["id"] for item in picker.json()["items"]})
         with knowledge_store._connection() as connection:
             self.assertGreater(connection.execute(
                 "SELECT COUNT(*) FROM knowledge_chunks WHERE source_id = ?", (source["id"],)
@@ -391,19 +389,11 @@ class DocupediaRouteTests(unittest.TestCase):
         self.assertEqual(fetched["structured_document"], self.structured)
         self.assertEqual(fetched["approval_status"], "approved")
         self.assertEqual(knowledge_store.search_chunks("Rawquartz"), [])
-        session_response = self.client.post(
-            "/api/interviews/sessions", json={"category_id": "docupedia"},
-            headers=self.employee,
+        picker = self.client.get(
+            "/api/interview/v2/knowledge?category=Docs", headers=self.employee
         )
-        self.assertEqual(session_response.status_code, 201, session_response.text)
-        session_id = session_response.json()["session"]["id"]
-        employee = self.client.post(
-            "/api/knowledge/interview-context",
-            json={"session_id": session_id, "category_id": "docupedia"},
-            headers=self.employee,
-        )
-        self.assertEqual(employee.status_code, 200, employee.text)
-        self.assertEqual(employee.json()["chunks"][0]["content"], approved)
+        self.assertEqual(picker.status_code, 200, picker.text)
+        self.assertNotIn(source_id, {item["id"] for item in picker.json()["items"]})
         with knowledge_store._connection() as connection:
             links = connection.execute(
                 """

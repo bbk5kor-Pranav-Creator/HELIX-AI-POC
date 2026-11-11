@@ -4,6 +4,11 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+ENV_FILE = BASE_DIR / ".env"
+load_dotenv(ENV_FILE)
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
@@ -14,21 +19,16 @@ from knowledge_routes import create_access_token, router as knowledge_router
 from docupedia_routes import router as docupedia_router
 from audio_routes import router as audio_router
 from gemini_public_link_routes import router as public_link_router
-from interview_routes import router as interview_router
+from interview.routes import router as interview_v2_router
 from video_routes import router as video_router
 
-
-BASE_DIR = Path(__file__).resolve().parent
-ENV_FILE = BASE_DIR / ".env"
-
-load_dotenv(ENV_FILE)
 
 app = FastAPI(title="Helix AI V2 API")
 app.include_router(knowledge_router)
 app.include_router(docupedia_router)
 app.include_router(audio_router)
 app.include_router(public_link_router)
-app.include_router(interview_router)
+app.include_router(interview_v2_router)
 app.include_router(video_router)
 
 
@@ -94,3 +94,4 @@ def login(request: LoginRequest):
         "access_token": access_token,
         "token_type": "bearer",
     }
+

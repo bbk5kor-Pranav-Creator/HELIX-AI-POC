@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -130,6 +131,33 @@ class KnowledgeTests(unittest.TestCase):
     def test_migration_retains_existing_source(self):
         self.assertEqual(self.legacy_notes, "")
 
+    def test_initialization_preserves_legacy_interview_history(self):
+        database = Path(self.directory.name) / "legacy-history.db"
+        with closing(sqlite3.connect(database)) as connection, connection:
+            for table in (
+                "interview_sessions", "interview_questions",
+                "interview_answers", "interview_analyses",
+            ):
+                connection.execute(
+                    f"CREATE TABLE {table} (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+                )
+                connection.execute(
+                    f"INSERT INTO {table} VALUES (?, ?)", (f"{table}-id", "preserve me")
+                )
+
+        with patch.object(knowledge_store, "DATABASE_PATH", database):
+            knowledge_store.initialize_database()
+
+        with closing(sqlite3.connect(database)) as connection:
+            for table in (
+                "interview_sessions", "interview_questions",
+                "interview_answers", "interview_analyses",
+            ):
+                row = connection.execute(
+                    f"SELECT id, payload FROM {table}"
+                ).fetchone()
+                self.assertEqual(row, (f"{table}-id", "preserve me"))
+
     def test_restore_update_same_id_and_new_source(self):
         text = "Originalquartz process handoff. " * 150
         source = self.save(text=text, notes="Complete transformation context")
@@ -178,18 +206,12 @@ class KnowledgeTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM knowledge_chunks WHERE source_id = ?", (other["id"],)
             ).fetchone()[0], other["chunk_count"])
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
-        status, session = self.request(
-            "POST", "/api/interviews/sessions",
-            {"category_id": "paste-text"}, self.employee,
-        )
-        self.assertEqual(status, 201)
-        status, context = self.request(
-            "POST", "/api/knowledge/interview-context",
-            {"session_id": session["session"]["id"], "category_id": "paste-text"},
-            self.employee,
+        status, picker = self.request(
+            "GET", "/api/interview/v2/knowledge?category=Plain%20Text",
+            token=self.employee,
         )
         self.assertEqual(status, 200)
-        self.assertEqual([source["id"] for source in context["sources"]], [other["id"]])
+        self.assertEqual([item["id"] for item in picker["items"]], [other["id"]])
         self.assertEqual(self.request("DELETE", path, token=self.admin)[0], 404)
 
     def test_authorization_and_ids(self):
@@ -260,18 +282,12 @@ class KnowledgeTests(unittest.TestCase):
             self.request("GET", "/api/knowledge/sources", token=self.admin)[1]["sources"][0]["filename"],
             "process.mp3",
         )
-        status, session = self.request(
-            "POST", "/api/interviews/sessions",
-            {"category_id": "audio"}, self.employee,
-        )
-        self.assertEqual(status, 201)
-        session_id = session["session"]["id"]
-        status, context = self.request(
-            "POST", "/api/knowledge/interview-context",
-            {"session_id": session_id, "category_id": "audio"}, self.employee,
+        status, picker = self.request(
+            "GET", "/api/interview/v2/knowledge?category=Audio",
+            token=self.employee,
         )
         self.assertEqual(status, 200)
-        self.assertEqual(context["sources"][0]["id"], source["id"])
+        self.assertEqual([item["id"] for item in picker["items"]], [source["id"]])
         status, edited = self.request("PUT", path, {
             "title": "Edited recording", "text": "Editedcobalt handoff.", "notes": "Updated",
         }, self.admin)
@@ -293,9 +309,9 @@ class KnowledgeTests(unittest.TestCase):
         )
         self.assertEqual(self.request("DELETE", path, token=self.admin)[0], 200)
         self.assertEqual(self.request(
-            "POST", "/api/knowledge/interview-context",
-            {"session_id": session_id, "category_id": "audio"}, self.employee,
-        )[0], 404)
+            "GET", "/api/interview/v2/knowledge?category=Audio",
+            token=self.employee,
+        )[1]["items"], [])
         self.assertEqual(knowledge_store.search_chunks("Editedcobalt"), [])
 
     def test_audio_authorization_and_confirm_validation(self):
@@ -352,21 +368,12 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(restored["source"]["original_text"], text)
         listed = self.request("GET", "/api/knowledge/sources", token=self.admin)[1]["sources"]
         self.assertEqual(listed[0]["source_type"], "Video")
-        status, session = self.request(
-            "POST", "/api/interviews/sessions",
-            {"category_id": "video"}, self.employee,
-        )
-        self.assertEqual(status, 201)
-        status, context = self.request(
-            "POST", "/api/knowledge/interview-context",
-            {
-                "session_id": session["session"]["id"],
-                "category_id": "video",
-            }, self.employee,
+        status, picker = self.request(
+            "GET", "/api/interview/v2/knowledge?category=Video",
+            token=self.employee,
         )
         self.assertEqual(status, 200)
-        self.assertIn("Videocobalt", context["chunks"][0]["content"])
-        self.assertEqual(context["sources"][0]["id"], source["id"])
+        self.assertEqual([item["id"] for item in picker["items"]], [source["id"]])
         status, edited = self.request("PUT", path, {
             "title": "Edited video", "text": "[00:00:35] Editedvideo process steps.",
             "notes": "Reviewed correction",
@@ -398,8 +405,6 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(set(schema["paths"]), {
             "/", "/api/auth/login", "/api/knowledge/text",
             "/api/knowledge/sources", "/api/knowledge/sources/{source_id}",
-            "/api/knowledge/interview-context",
-            "/api/interviews/categories",
             "/api/knowledge/documents/preview",
             "/api/knowledge/documents/save",
             "/api/knowledge/docupedia/preview",
@@ -408,14 +413,11 @@ class KnowledgeTests(unittest.TestCase):
             "/api/knowledge/docupedia/{source_id}/approve",
             "/api/knowledge/audio/transcribe", "/api/knowledge/audio",
             "/api/knowledge/public-link/preview", "/api/knowledge/public-link",
-            "/api/interviews/sessions",
-            "/api/interviews/sessions/{session_id}",
-            "/api/interviews/sessions/{session_id}/questions",
-            "/api/interviews/sessions/{session_id}/questions/{question_id}/answers",
-            "/api/interviews/sessions/{session_id}/complete",
-            "/api/interviews/sessions/{session_id}/first-question",
-            "/api/interviews/sessions/{session_id}/next-question",
-            "/api/interviews/sessions/{session_id}/analysis",
+            "/api/interview/v2/knowledge",
+            "/api/interview/v2/sessions",
+            "/api/interview/v2/sessions/{session_id}",
+            "/api/interview/v2/sessions/{session_id}/messages",
+            "/api/interview/v2/sessions/{session_id}/analysis",
             "/api/knowledge/video/process", "/api/knowledge/video",
             "/api/knowledge/video/jobs/{job_id}",
             "/api/knowledge/video/jobs/{job_id}/result",
@@ -425,8 +427,6 @@ class KnowledgeTests(unittest.TestCase):
             "/api/knowledge/text": {"post"},
             "/api/knowledge/sources": {"get"},
             "/api/knowledge/sources/{source_id}": {"get", "put", "delete"},
-            "/api/knowledge/interview-context": {"post"},
-            "/api/interviews/categories": {"get"},
             "/api/knowledge/documents/preview": {"post"},
             "/api/knowledge/documents/save": {"post"},
             "/api/knowledge/docupedia/preview": {"post"},
@@ -437,14 +437,11 @@ class KnowledgeTests(unittest.TestCase):
             "/api/knowledge/audio": {"post"},
             "/api/knowledge/public-link/preview": {"post"},
             "/api/knowledge/public-link": {"post"},
-            "/api/interviews/sessions": {"get", "post"},
-            "/api/interviews/sessions/{session_id}": {"get"},
-            "/api/interviews/sessions/{session_id}/questions": {"post"},
-            "/api/interviews/sessions/{session_id}/questions/{question_id}/answers": {"post"},
-            "/api/interviews/sessions/{session_id}/complete": {"post"},
-            "/api/interviews/sessions/{session_id}/first-question": {"post"},
-            "/api/interviews/sessions/{session_id}/next-question": {"post"},
-            "/api/interviews/sessions/{session_id}/analysis": {"get", "post"},
+            "/api/interview/v2/knowledge": {"get"},
+            "/api/interview/v2/sessions": {"post"},
+            "/api/interview/v2/sessions/{session_id}": {"get"},
+            "/api/interview/v2/sessions/{session_id}/messages": {"post"},
+            "/api/interview/v2/sessions/{session_id}/analysis": {"post"},
             "/api/knowledge/video/process": {"post"},
             "/api/knowledge/video": {"post"},
             "/api/knowledge/video/jobs/{job_id}": {"get", "delete"},
