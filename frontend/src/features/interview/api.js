@@ -19,6 +19,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  if (response.status === 204) return null;
   let data;
   try {
     data = await response.json();
@@ -50,12 +51,34 @@ function validMessage(message, sessionId) {
     && ['assistant', 'user'].includes(message.role) && typeof message.content === 'string';
 }
 
+function validSessionSummary(session) {
+  return typeof session?.session_id === 'string' && session.session_id.length > 0
+    && typeof session.source_title === 'string' && session.source_title.length > 0
+    && typeof session.source_type === 'string' && session.source_type.length > 0
+    && STATUSES.includes(session.status)
+    && typeof session.created_at === 'string' && typeof session.updated_at === 'string'
+    && Number.isInteger(session.message_count) && session.message_count >= 0
+    && !Object.hasOwn(session, 'source_content_snapshot');
+}
+
 export async function listKnowledge(category, signal) {
   requireResponse(SOURCE_CATEGORIES.includes(category));
   const data = await request(`/knowledge?category=${encodeURIComponent(category)}`, { signal });
   requireResponse(data?.category === category && Array.isArray(data.items)
     && data.items.every(validSource));
   return data.items;
+}
+
+export async function listSessions(signal) {
+  const data = await request('/sessions', { signal });
+  requireResponse(Array.isArray(data?.sessions)
+    && data.sessions.every(validSessionSummary));
+  return data.sessions;
+}
+
+export async function deleteSession(sessionId) {
+  requireResponse(typeof sessionId === 'string' && sessionId.length > 0);
+  await request(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
 }
 
 export async function startInterview(sourceId, category) {

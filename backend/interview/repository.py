@@ -147,14 +147,33 @@ def get_session_by_id(session_id: str, employee_id: str) -> dict | None:
     return _session_dict(row) if row is not None else None
 
 
+def delete_session(session_id: str, employee_id: str) -> None:
+    initialize_database()
+    with knowledge_store._connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        _owned_session(connection, session_id, employee_id)
+        result = connection.execute(
+            "DELETE FROM interview_sessions_v2 WHERE id = ? AND employee_id = ?",
+            (str(session_id), _employee_id(employee_id)),
+        )
+        if result.rowcount != 1:
+            raise InterviewSessionNotFoundError("Interview session was not found.")
+
+
 def list_employee_sessions(employee_id: str) -> list[dict]:
     initialize_database()
     with knowledge_store._connection() as connection:
         rows = connection.execute(
             """
-            SELECT * FROM interview_sessions_v2
-            WHERE employee_id = ?
-            ORDER BY created_at DESC, id DESC
+            SELECT s.id, s.source_type, s.source_title_snapshot, s.status,
+                   s.created_at, s.updated_at,
+                   (
+                       SELECT COUNT(*) FROM interview_messages_v2 AS m
+                       WHERE m.session_id = s.id
+                   ) AS message_count
+            FROM interview_sessions_v2 AS s
+            WHERE s.employee_id = ?
+            ORDER BY s.updated_at DESC, s.id DESC
             """,
             (_employee_id(employee_id),),
         ).fetchall()
@@ -234,6 +253,14 @@ def save_message(
                 message_input.content,
                 created_at,
             ),
+        )
+        connection.execute(
+            """
+            UPDATE interview_sessions_v2
+            SET updated_at = ?
+            WHERE id = ? AND employee_id = ?
+            """,
+            (created_at, str(session_id), _employee_id(employee_id)),
         )
         row = connection.execute(
             "SELECT * FROM interview_messages_v2 WHERE id = ?", (message_id,)

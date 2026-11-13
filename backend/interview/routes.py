@@ -2,7 +2,7 @@ import sqlite3
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from interview import analysis, knowledge, repository
@@ -98,6 +98,24 @@ class InterviewSessionResponse(BaseModel):
     updated_at: str
     completed_at: str | None
     messages: list[InterviewMessageResponse]
+
+
+class InterviewSessionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+    source_title: str
+    source_type: str
+    status: SessionStatus
+    created_at: str
+    updated_at: str
+    message_count: int = Field(ge=0)
+
+
+class InterviewSessionListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sessions: list[InterviewSessionSummary]
 
 
 class SubmitAnswerRequest(BaseModel):
@@ -290,6 +308,30 @@ async def start_interview(
     }
 
 
+@router.get("/sessions", response_model=InterviewSessionListResponse)
+def list_interview_sessions(user=Depends(require_employee)):
+    try:
+        sessions = repository.list_employee_sessions(user["sub"])
+    except Exception:
+        raise HTTPException(
+            status_code=500, detail="Interview history is unavailable."
+        ) from None
+    return {
+        "sessions": [
+            {
+                "session_id": session["id"],
+                "source_title": session["source_title_snapshot"],
+                "source_type": session["source_type"],
+                "status": session["status"],
+                "created_at": session["created_at"],
+                "updated_at": session["updated_at"],
+                "message_count": session["message_count"],
+            }
+            for session in sessions
+        ]
+    }
+
+
 @router.get(
     "/sessions/{session_id}",
     response_model=InterviewSessionResponse,
@@ -318,6 +360,20 @@ def get_interview_session(
         "completed_at": session["completed_at"],
         "messages": messages,
     }
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+def delete_interview_session(
+    session_id: UUID,
+    user=Depends(require_employee),
+):
+    try:
+        repository.delete_session(str(session_id), user["sub"])
+    except repository.InterviewSessionNotFoundError:
+        raise HTTPException(status_code=404, detail="Interview session not found.") from None
+    except Exception:
+        raise HTTPException(status_code=500, detail="Interview session could not be deleted.") from None
+    return Response(status_code=204)
 
 
 @router.post(

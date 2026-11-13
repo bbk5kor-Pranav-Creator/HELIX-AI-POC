@@ -99,6 +99,36 @@ class InterviewV2RepositoryTests(unittest.TestCase):
         self.assertEqual(completed["status"], "completed")
         self.assertIsNotNone(completed["completed_at"])
 
+    def test_delete_session_is_owner_scoped_and_cascades_all_interview_records(self):
+        session = self._create_session()
+        repository.save_message(
+            session["id"], "employee@example.test", 0, "assistant", "Opening?"
+        )
+        repository.save_analysis(
+            session["id"], "employee@example.test", {"summary": "Saved analysis."}
+        )
+
+        with self.assertRaises(repository.InterviewSessionNotFoundError):
+            repository.delete_session(session["id"], "other@example.test")
+        self.assertIsNotNone(
+            repository.get_session_by_id(session["id"], "employee@example.test")
+        )
+
+        repository.delete_session(session["id"], "employee@example.test")
+
+        self.assertIsNone(
+            repository.get_session_by_id(session["id"], "employee@example.test")
+        )
+        with knowledge_store._connection() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM interview_messages_v2 WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()[0], 0)
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM interview_analyses_v2 WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()[0], 0)
+
     def test_status_validation_and_terminal_transition(self):
         session = self._create_session()
         with self.assertRaises(ValueError):

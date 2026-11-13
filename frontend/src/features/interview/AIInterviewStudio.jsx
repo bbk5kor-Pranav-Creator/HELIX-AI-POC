@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Grid2X2, LoaderCircle, MessageSquare, Plus, RefreshCw, Sparkles } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Info, Menu, Plus, Sparkles } from 'lucide-react';
 import EmployeeProfileMenu from '../../components/common/EmployeeProfileMenu';
-import { getFinalAnalysis, getSession, startInterview, submitAnswer } from './api';
-import KnowledgeItemPicker from './components/KnowledgeItemPicker';
+import { deleteSession, getFinalAnalysis, getSession, listSessions, startInterview, submitAnswer } from './api';
 import Conversation from './components/Conversation';
+import DeleteInterviewDialog from './components/DeleteInterviewDialog';
 import FinalAnalysis from './components/FinalAnalysis';
+import InterviewInfoPanel from './components/InterviewInfoPanel';
+import InterviewSidebar, { InterviewSidebarContent } from './components/InterviewSidebar';
+import KnowledgeItemPicker from './components/KnowledgeItemPicker';
+import ToastNotice from './components/ToastNotice';
+import WorkspaceDialog from './components/WorkspaceDialog';
+import { formatInterviewDate } from './utils/formatInterviewDate';
+import { removeHistorySession, shouldClearActiveSession } from './utils/sessionHistory';
 import '../../pages/employee.css';
-import './styles/ai-interview-studio.css';
+import './styles/workspace.css';
 
 export default function AIInterviewStudio() {
   const [params, setParams] = useSearchParams();
@@ -21,9 +28,21 @@ export default function AIInterviewStudio() {
   const [revision, setRevision] = useState(0);
   const [analysis, setAnalysis] = useState({ record: null, loading: false, error: '' });
   const [analysisRetry, setAnalysisRetry] = useState(0);
+  const [history, setHistory] = useState({ sessions: [], loading: true, error: '' });
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [sessionToDelete, setSessionToDelete] = useState(null);
+  const [deletingSessionId, setDeletingSessionId] = useState('');
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [infoDrawerOpen, setInfoDrawerOpen] = useState(false);
+  const [sourceDetailsOpen, setSourceDetailsOpen] = useState(false);
+  const [interviewDetailsOpen, setInterviewDetailsOpen] = useState(false);
+  const [toast, setToast] = useState(null);
   const requestInFlight = useRef(false);
   const active = session?.session_id === sessionId ? session : null;
   const completedId = active?.status === 'completed' ? active.session_id : null;
+  const questionCount = active?.messages.filter((message) => message.role === 'assistant').length || 0;
 
   useEffect(() => {
     if (!sessionId) return undefined;
@@ -34,7 +53,10 @@ export default function AIInterviewStudio() {
       setRecoveryRequired(false);
       setError('');
     }).catch((failure) => {
-      if (!controller.signal.aborted) setError(failure.message);
+      if (!controller.signal.aborted) {
+        setError(failure.message);
+        setToast({ tone: 'error', message: failure.message });
+      }
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -47,10 +69,31 @@ export default function AIInterviewStudio() {
     getFinalAnalysis(completedId, controller.signal).then((record) => {
       if (!controller.signal.aborted) setAnalysis({ record, loading: false, error: '' });
     }).catch((failure) => {
-      if (!controller.signal.aborted) setAnalysis({ record: null, loading: false, error: failure.message });
+      if (!controller.signal.aborted) {
+        setAnalysis({ record: null, loading: false, error: failure.message });
+        setToast({ tone: 'error', message: failure.message });
+      }
     });
     return () => controller.abort();
   }, [completedId, analysisRetry]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listSessions(controller.signal).then((sessions) => {
+      if (!controller.signal.aborted) setHistory({ sessions, loading: false, error: '' });
+    }).catch((failure) => {
+      if (!controller.signal.aborted) {
+        setHistory({ sessions: [], loading: false, error: failure.message });
+      }
+    });
+    return () => controller.abort();
+  }, [historyRevision]);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timeout = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
 
   async function begin(item, category) {
     if (requestInFlight.current) return;
@@ -59,14 +102,19 @@ export default function AIInterviewStudio() {
     setError('');
     try {
       const created = await startInterview(item.id, category);
-      setSession({ ...created, messages: [{ id: 'opening', role: 'assistant', content: created.opening_question, sequence_number: 0 }] });
+      setSession(null);
       setLoading(true);
+      setSourcePickerOpen(false);
+      setHistoryDrawerOpen(false);
       setParams({ session_id: created.session_id });
+      setToast({ tone: 'success', message: 'Interview started.' });
     } catch (failure) {
       setError(failure.message || 'The interview could not be started.');
+      setToast({ tone: 'error', message: failure.message || 'The interview could not be started.' });
     } finally {
       requestInFlight.current = false;
       setBusy(false);
+      setHistoryRevision((value) => value + 1);
     }
   }
 
@@ -83,9 +131,11 @@ export default function AIInterviewStudio() {
       const saved = await getSession(active.session_id);
       setSession(saved);
       if (saved.status === 'completed') setAnalysis({ record: null, loading: true, error: '' });
+      setToast({ tone: 'success', message: 'Response saved.' });
       return true;
     } catch (failure) {
       setError(failure.message || 'The response could not be retrieved.');
+      setToast({ tone: 'error', message: failure.message || 'The response could not be retrieved.' });
       try {
         const saved = await getSession(active.session_id);
         setSession(saved);
@@ -98,6 +148,7 @@ export default function AIInterviewStudio() {
     } finally {
       requestInFlight.current = false;
       setBusy(false);
+      setHistoryRevision((value) => value + 1);
     }
   }
 
@@ -116,31 +167,179 @@ export default function AIInterviewStudio() {
     setRecoveryRequired(false);
     setAnalysis({ record: null, loading: false, error: '' });
     setParams({});
+    setHistoryDrawerOpen(false);
+    setSourcePickerOpen(true);
   }
 
-  return <div className="employee-app iv2-app">
-    <header className="login-header employee-topbar"><div className="header-brand topbar-brand">
-      <img src="/bosch-logo.png" alt="Bosch" className="bosch-logo-image" /><div className="header-divider topbar-divider" />
-      <div className="platform-brand"><h1>Helix Agentic Platform</h1><p>From operational realities to aligned SOPs, with AI</p></div>
-    </div><EmployeeProfileMenu placement="header" profileClassName="employee-profile" /></header>
-    <div className="employee-body"><aside className="employee-sidebar"><nav aria-label="Employee workspace">
-      <Link to="/employee" className="sidebar-item active"><Sparkles size={17} />Studio</Link>
-      <Link to="/employee/dashboard" className="sidebar-item"><Grid2X2 size={17} />Dashboard</Link>
-    </nav><EmployeeProfileMenu placement="sidebar" wrapperClassName="sidebar-bottom" profileClassName="sidebar-user" /></aside>
-      <main className="employee-main iv2-main">
-        <Link to="/employee" className="iv2-back"><ArrowLeft size={16} />Back to Studio</Link>
-        <div className="iv2-page-heading"><div><span className="iv2-label">Employee workspace</span><h1><MessageSquare size={25} />AI Interview Studio</h1></div>
-          {sessionId && <button className="iv2-button" type="button" disabled={busy || loading} onClick={newInterview}><Plus size={16} />New interview</button>}</div>
-        {active && <div className="iv2-source-bar"><div><span className="iv2-label">Selected source · {active.selected_knowledge.source_type}</span><strong>{active.selected_knowledge.title}</strong></div>
-          <span className={`iv2-status iv2-status-${active.status}`}>{active.status === 'in_progress' ? 'In progress' : active.status === 'completed' ? 'Completed' : 'Failed'}</span></div>}
-        {!sessionId ? <KnowledgeItemPicker onStart={begin} busy={busy} error={error} />
-          : loading ? <p className="iv2-state" role="status"><LoaderCircle size={20} className="iv2-spin" />Loading saved conversation...</p>
-            : !active ? <div className="iv2-alert" role="alert"><p>{error || 'Interview session is unavailable.'}</p><button className="iv2-button" type="button" onClick={reload}><RefreshCw size={16} />Retry session</button></div>
-              : <><Conversation key={active.session_id} session={active} busy={busy} error={error} completionMessage={completionMessage}
+  function selectInterview(item) {
+    if (requestInFlight.current || loading) return;
+    setHistoryDrawerOpen(false);
+    setInfoDrawerOpen(false);
+    if (item.session_id === sessionId) {
+      reload();
+      return;
+    }
+    setSession(null);
+    setError('');
+    setLoading(true);
+    setCompletionMessage('');
+    setRecoveryRequired(false);
+    setAnalysis({ record: null, loading: item.status === 'completed', error: '' });
+    setParams({ session_id: item.session_id });
+  }
+
+  function retryHistory() {
+    setHistory({ ...history, loading: true, error: '' });
+    setHistoryRevision((value) => value + 1);
+  }
+
+  async function deleteInterview() {
+    if (!sessionToDelete || requestInFlight.current) return;
+    const deletedId = sessionToDelete.session_id;
+    requestInFlight.current = true;
+    setDeletingSessionId(deletedId);
+    try {
+      await deleteSession(deletedId);
+      setHistory((current) => ({
+        ...current,
+        sessions: removeHistorySession(current.sessions, deletedId),
+      }));
+      setSessionToDelete(null);
+      if (shouldClearActiveSession(sessionId, deletedId)) {
+        setSession(null);
+        setParams({});
+        setLoading(false);
+        setError('');
+        setCompletionMessage('');
+        setRecoveryRequired(false);
+        setAnalysis({ record: null, loading: false, error: '' });
+        setInfoDrawerOpen(false);
+        setHistoryDrawerOpen(false);
+      }
+      setToast({ tone: 'success', message: 'Interview deleted.' });
+      setHistoryRevision((value) => value + 1);
+    } catch (failure) {
+      setToast({ tone: 'error', message: failure.message || 'The interview could not be deleted.' });
+    } finally {
+      requestInFlight.current = false;
+      setDeletingSessionId('');
+    }
+  }
+
+  function openSourceDetails() {
+    setInfoDrawerOpen(false);
+    setSourceDetailsOpen(true);
+  }
+
+  function openInterviewDetails() {
+    setInfoDrawerOpen(false);
+    setInterviewDetailsOpen(true);
+  }
+
+  const statusLabel = active?.status === 'in_progress' ? 'In progress'
+    : active?.status === 'completed' ? 'Completed' : active?.status === 'failed' ? 'Failed' : '';
+
+  return <div className="iv2-app iv2-workspace">
+    <InterviewSidebar history={history} selectedId={sessionId} busy={busy}
+      deletingSessionId={deletingSessionId} query={historyQuery}
+      onQueryChange={setHistoryQuery} onRetry={retryHistory} onNewInterview={newInterview}
+      onSelect={selectInterview} onDelete={setSessionToDelete} />
+
+    <main className="iv2-main">
+      <header className="iv2-topbar">
+        <button type="button" className="iv2-icon-button iv2-mobile-control" aria-label="Open interview history"
+          aria-haspopup="dialog" onClick={() => setHistoryDrawerOpen(true)}><Menu size={19} /></button>
+        <div className="iv2-topbar-title"><span className="iv2-eyebrow">HELIX · EMPLOYEE WORKSPACE</span>
+          <strong>{active?.selected_knowledge.title || 'AI Interview Studio'}</strong></div>
+        <div className="iv2-topbar-actions">
+          {active && <button type="button" className="iv2-icon-button iv2-mobile-control" aria-label="Open interview information"
+            aria-haspopup="dialog" onClick={() => setInfoDrawerOpen(true)}><Info size={18} /></button>}
+          <button type="button" className="iv2-button iv2-topbar-new" onClick={newInterview} disabled={busy || loading}>
+            <Plus size={16} />New interview</button>
+          <EmployeeProfileMenu placement="header" profileClassName="iv2-mobile-profile" />
+        </div>
+      </header>
+
+      {sessionId ? <>
+        {loading ? <section className="iv2-session-loading" role="status" aria-live="polite">
+          <span className="iv2-loading-pulse" /><span>Loading saved interview...</span></section>
+          : !active ? <section className="iv2-session-error" role="alert">
+            <span className="iv2-error-icon">!</span><div><h1>Interview unavailable</h1><p>{error || 'This session could not be loaded.'}</p>
+              <button type="button" className="iv2-button" onClick={reload}>Try again</button></div></section>
+            : <>
+              <section className="iv2-session-heading">
+                <div><span className="iv2-eyebrow">INTERVIEW SESSION</span><h1>{active.selected_knowledge.title}</h1>
+                  <p>{active.selected_knowledge.source_type} <span aria-hidden="true">·</span> {active.messages.length} messages <span aria-hidden="true">·</span> {questionCount} questions</p></div>
+                <span className={`iv2-status-pill iv2-status-${active.status}`}><span className="iv2-status-dot" />{statusLabel}</span>
+              </section>
+              <Conversation session={active} busy={busy} error={error} completionMessage={completionMessage}
                 onAnswer={answer} onReload={reload} recoveryRequired={recoveryRequired} />
-                {completedId && <FinalAnalysis record={analysis.record} loading={analysis.loading || !analysis.record && !analysis.error}
-                  error={analysis.error} onRetry={() => { setAnalysis({ record: null, loading: true, error: '' }); setAnalysisRetry((value) => value + 1); }} />}</>}
-      </main>
-    </div>
+              {completedId && <FinalAnalysis record={analysis.record}
+                loading={analysis.loading || !analysis.record && !analysis.error}
+                error={analysis.error} onRetry={() => {
+                  setAnalysis({ record: null, loading: true, error: '' });
+                  setAnalysisRetry((value) => value + 1);
+                }} />}
+            </>}
+      </> : <section className="iv2-welcome-state">
+        <span className="iv2-welcome-mark"><Sparkles size={25} /></span>
+        <span className="iv2-eyebrow">HELIX AI INTERVIEWER</span>
+        <h1>AI Interview Studio</h1>
+        <p>Choose a source to begin a new interview, or open one from your history.</p>
+        <button type="button" className="iv2-button iv2-primary" onClick={() => setSourcePickerOpen(true)}>
+          <Plus size={17} />Start a new interview</button>
+      </section>}
+    </main>
+
+    <InterviewInfoPanel session={active} onSourceDetails={openSourceDetails}
+      onInterviewDetails={openInterviewDetails} />
+
+    <WorkspaceDialog open={sourcePickerOpen} title="Start a new interview" className="iv2-source-dialog"
+      onClose={() => setSourcePickerOpen(false)}>
+      <KnowledgeItemPicker onStart={begin} busy={busy} error={error} />
+    </WorkspaceDialog>
+
+    <WorkspaceDialog open={historyDrawerOpen} title="Interview history" className="iv2-mobile-history-dialog"
+      onClose={() => setHistoryDrawerOpen(false)}>
+      <InterviewSidebarContent compact history={history} selectedId={sessionId} busy={busy}
+        deletingSessionId={deletingSessionId} query={historyQuery}
+        onQueryChange={setHistoryQuery} onRetry={retryHistory} onNewInterview={newInterview}
+        onSelect={selectInterview} onDelete={setSessionToDelete}
+        onClose={() => setHistoryDrawerOpen(false)} />
+    </WorkspaceDialog>
+
+    <WorkspaceDialog open={infoDrawerOpen} title="Interview information" className="iv2-mobile-info-dialog"
+      onClose={() => setInfoDrawerOpen(false)}>
+      <InterviewInfoPanel session={active} onSourceDetails={openSourceDetails}
+        onInterviewDetails={openInterviewDetails} />
+    </WorkspaceDialog>
+
+    <WorkspaceDialog open={sourceDetailsOpen} title="Source details" className="iv2-details-dialog"
+      onClose={() => setSourceDetailsOpen(false)}>
+      {active && <dl className="iv2-dialog-details">
+        <div><dt>Source title</dt><dd>{active.selected_knowledge.title}</dd></div>
+        <div><dt>Source type</dt><dd>{active.selected_knowledge.source_type}</dd></div>
+        <div><dt>Source ID</dt><dd className="iv2-mono">{active.selected_knowledge.id}</dd></div>
+      </dl>}
+    </WorkspaceDialog>
+
+    <WorkspaceDialog open={interviewDetailsOpen} title="Interview details" className="iv2-details-dialog"
+      onClose={() => setInterviewDetailsOpen(false)}>
+      {active && <dl className="iv2-dialog-details">
+        <div><dt>Status</dt><dd>{statusLabel}</dd></div>
+        <div><dt>Started</dt><dd>{formatInterviewDate(active.created_at)}</dd></div>
+        <div><dt>Last activity</dt><dd>{formatInterviewDate(active.updated_at)}</dd></div>
+        <div><dt>Saved messages</dt><dd>{active.messages.length}</dd></div>
+        <div><dt>Interviewer questions</dt><dd>{questionCount}</dd></div>
+        <div><dt>Session ID</dt><dd className="iv2-mono">{active.session_id}</dd></div>
+      </dl>}
+    </WorkspaceDialog>
+
+    <DeleteInterviewDialog session={sessionToDelete} deleting={Boolean(deletingSessionId)}
+      onConfirm={deleteInterview} onClose={() => {
+        if (!deletingSessionId) setSessionToDelete(null);
+      }} />
+
+    <ToastNotice toast={toast} onDismiss={() => setToast(null)} />
   </div>;
 }

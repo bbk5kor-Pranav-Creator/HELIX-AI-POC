@@ -170,13 +170,69 @@ class InterviewV2RouteTests(unittest.TestCase):
             self.client.post("/api/interview/v2/sessions", json={
                 "knowledge_source_id": source_id, "source_category": "Docs",
             }),
+            self.client.get("/api/interview/v2/sessions"),
             self.client.get(f"/api/interview/v2/sessions/{session_id}"),
+            self.client.delete(f"/api/interview/v2/sessions/{session_id}"),
             self.client.post(f"/api/interview/v2/sessions/{session_id}/messages", json={
                 "answer_text": "I perform the check.",
             }),
             self.client.post(f"/api/interview/v2/sessions/{session_id}/analysis"),
         ]
-        self.assertEqual([response.status_code for response in requests], [401] * 5)
+        self.assertEqual([response.status_code for response in requests], [401] * 7)
+
+    def test_empty_interview_history_returns_no_sessions(self):
+        response = self.client.get(
+            "/api/interview/v2/sessions", headers=self.employee
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"sessions": []})
+
+    def test_interview_history_is_owner_scoped_and_excludes_source_snapshot(self):
+        own_source = self._save_source(
+            "Document", "My procedure", "Private snapshot text for this employee."
+        )
+        other_source = self._save_source(
+            "Document", "Other procedure", "Another employee's source snapshot."
+        )
+        provider = AsyncMock(side_effect=[
+            _provider_response(_opening()),
+            _provider_response(_opening()),
+        ])
+        with patch("integrations.groq_interview.create_chat_completion", new=provider):
+            own = self._start(own_source)
+            other = self._start(other_source, headers=self.other_employee)
+
+        own_session_id = own.json()["session_id"]
+        repository.save_message(
+            own_session_id, EMPLOYEE_ID, 1, "user", "I follow this procedure."
+        )
+        response = self.client.get(
+            "/api/interview/v2/sessions", headers=self.employee
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        sessions = response.json()["sessions"]
+        self.assertEqual(len(sessions), 1)
+        summary = sessions[0]
+        self.assertEqual(summary["session_id"], own_session_id)
+        self.assertEqual(summary["source_title"], "My procedure")
+        self.assertEqual(summary["source_type"], "Document")
+        self.assertEqual(summary["status"], "in_progress")
+        self.assertEqual(summary["message_count"], 2)
+        self.assertTrue(summary["created_at"])
+        self.assertTrue(summary["updated_at"])
+        stored_session = repository.get_session_by_id(own_session_id, EMPLOYEE_ID)
+        self.assertEqual(summary["updated_at"], stored_session["updated_at"])
+        self.assertGreaterEqual(summary["updated_at"], summary["created_at"])
+        self.assertEqual(set(summary), {
+            "session_id", "source_title", "source_type", "status",
+            "created_at", "updated_at", "message_count",
+        })
+        self.assertNotIn("snapshot", json.dumps(response.json()).casefold())
+        self.assertNotIn(other.json()["session_id"], {
+            session["session_id"] for session in sessions
+        })
 
     def test_knowledge_listing_maps_all_five_categories_and_filters_metadata(self):
         items = {}
@@ -364,7 +420,55 @@ class InterviewV2RouteTests(unittest.TestCase):
             f"/api/interview/v2/sessions/{session_id}/analysis",
             headers=self.other_employee,
         )
-        self.assertEqual([get_other.status_code, answer_other.status_code, analysis_other.status_code], [404] * 3)
+        delete_other = self.client.delete(
+            f"/api/interview/v2/sessions/{session_id}", headers=self.other_employee
+        )
+        self.assertEqual(
+            [get_other.status_code, answer_other.status_code,
+             analysis_other.status_code, delete_other.status_code],
+            [404] * 4,
+        )
+
+    def test_delete_session_cascades_records_and_preserves_knowledge_source(self):
+        source = self._save_source("Document", "Procedure", DOCUMENT_TEXT)
+        provider = AsyncMock(side_effect=[
+            _provider_response(_opening()),
+            _provider_response(_complete()),
+        ])
+        with patch("integrations.groq_interview.create_chat_completion", new=provider):
+            started = self._start(source)
+            session_id = started.json()["session_id"]
+            completed = self.client.post(
+                f"/api/interview/v2/sessions/{session_id}/messages",
+                headers=self.employee,
+                json={"answer_text": EMPLOYEE_ANSWER},
+            )
+        self.assertEqual(completed.status_code, 201, completed.text)
+        repository.save_analysis(session_id, EMPLOYEE_ID, {"summary": "Saved analysis."})
+
+        deleted = self.client.delete(
+            f"/api/interview/v2/sessions/{session_id}", headers=self.employee
+        )
+
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(self.client.get(
+            f"/api/interview/v2/sessions/{session_id}", headers=self.employee
+        ).status_code, 404)
+        self.assertNotIn(session_id, {
+            item["session_id"] for item in self.client.get(
+                "/api/interview/v2/sessions", headers=self.employee
+            ).json()["sessions"]
+        })
+        self.assertIsNotNone(knowledge_store.get_source(source["id"]))
+        with knowledge_store._connection() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM interview_messages_v2 WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()[0], 0)
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM interview_analyses_v2 WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()[0], 0)
 
     def test_answer_persists_once_after_provider_failure_retry(self):
         source = self._save_source("Document", "Procedure", DOCUMENT_TEXT)
