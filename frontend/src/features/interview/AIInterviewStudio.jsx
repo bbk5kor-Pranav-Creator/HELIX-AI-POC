@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Info, Menu, Plus, Sparkles } from 'lucide-react';
+import { Info, Menu, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Sparkles } from 'lucide-react';
 import EmployeeProfileMenu from '../../components/common/EmployeeProfileMenu';
 import { deleteSession, getFinalAnalysis, getSession, listSessions, startInterview, submitAnswer } from './api';
 import Conversation from './components/Conversation';
@@ -9,15 +9,19 @@ import FinalAnalysis from './components/FinalAnalysis';
 import InterviewInfoPanel from './components/InterviewInfoPanel';
 import InterviewSidebar, { InterviewSidebarContent } from './components/InterviewSidebar';
 import KnowledgeItemPicker from './components/KnowledgeItemPicker';
+import PanelResizeHandle from './components/PanelResizeHandle';
 import ToastNotice from './components/ToastNotice';
 import WorkspaceDialog from './components/WorkspaceDialog';
 import { formatInterviewDate } from './utils/formatInterviewDate';
 import { removeHistorySession, shouldClearActiveSession } from './utils/sessionHistory';
+import usePanelLayout from './utils/usePanelLayout';
 import '../../pages/employee.css';
 import './styles/workspace.css';
 
 export default function AIInterviewStudio() {
   const [params, setParams] = useSearchParams();
+  const openHistory = params.get('history') === '1';
+  const { layout, resize, toggle } = usePanelLayout(openHistory && !window.matchMedia('(max-width: 1100px)').matches);
   const sessionId = params.get('session_id');
   const [session, setSession] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -34,7 +38,7 @@ export default function AIInterviewStudio() {
   const [sessionToDelete, setSessionToDelete] = useState(null);
   const [deletingSessionId, setDeletingSessionId] = useState('');
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
-  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(() => openHistory && window.matchMedia('(max-width: 1100px)').matches);
   const [infoDrawerOpen, setInfoDrawerOpen] = useState(false);
   const [sourceDetailsOpen, setSourceDetailsOpen] = useState(false);
   const [interviewDetailsOpen, setInterviewDetailsOpen] = useState(false);
@@ -239,23 +243,35 @@ export default function AIInterviewStudio() {
   const statusLabel = active?.status === 'in_progress' ? 'In progress'
     : active?.status === 'completed' ? 'Completed' : active?.status === 'failed' ? 'Failed' : '';
 
-  return <div className="iv2-app iv2-workspace">
-    <InterviewSidebar history={history} selectedId={sessionId} busy={busy}
+  return <div className={`iv2-app iv2-workspace${layout.leftCollapsed ? ' iv2-history-collapsed' : ''}`} style={{
+    '--iv2-left-width': layout.leftCollapsed ? '0px' : `${layout.leftWidth}px`,
+    '--iv2-right-width': layout.rightCollapsed ? '0px' : `${layout.rightWidth}px`,
+    '--iv2-left-handle': layout.leftCollapsed ? '0px' : '8px',
+    '--iv2-right-handle': layout.rightCollapsed ? '0px' : '8px',
+  }}>
+    {!layout.leftCollapsed && <InterviewSidebar history={history} selectedId={sessionId} busy={busy}
       deletingSessionId={deletingSessionId} query={historyQuery}
       onQueryChange={setHistoryQuery} onRetry={retryHistory} onNewInterview={newInterview}
-      onSelect={selectInterview} onDelete={setSessionToDelete} />
+      onSelect={selectInterview} onDelete={setSessionToDelete} />}
+    {!layout.leftCollapsed && <PanelResizeHandle side="left" width={layout.leftWidth} onResize={resize} />}
 
     <main className="iv2-main">
       <header className="iv2-topbar">
         <button type="button" className="iv2-icon-button iv2-mobile-control" aria-label="Open interview history"
           aria-haspopup="dialog" onClick={() => setHistoryDrawerOpen(true)}><Menu size={19} /></button>
+        <button type="button" className="iv2-icon-button iv2-desktop-control" aria-label={layout.leftCollapsed ? 'Expand interview history' : 'Collapse interview history'}
+          aria-expanded={!layout.leftCollapsed} title={layout.leftCollapsed ? 'Expand interview history' : 'Collapse interview history'} onClick={() => toggle('left')}>
+          {layout.leftCollapsed ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}</button>
         <div className="iv2-topbar-title"><span className="iv2-eyebrow">HELIX · EMPLOYEE WORKSPACE</span>
           <strong>{active?.selected_knowledge.title || 'AI Interview Studio'}</strong></div>
         <div className="iv2-topbar-actions">
-          {active && <button type="button" className="iv2-icon-button iv2-mobile-control" aria-label="Open interview information"
-            aria-haspopup="dialog" onClick={() => setInfoDrawerOpen(true)}><Info size={18} /></button>}
-          <button type="button" className="iv2-button iv2-topbar-new" onClick={newInterview} disabled={busy || loading}>
-            <Plus size={16} />New interview</button>
+          <button type="button" className="iv2-icon-button iv2-desktop-control" aria-label={layout.rightCollapsed ? 'Expand interview information' : 'Collapse interview information'}
+            aria-expanded={!layout.rightCollapsed} title={layout.rightCollapsed ? 'Expand interview information' : 'Collapse interview information'} onClick={() => toggle('right')}>
+            {layout.rightCollapsed ? <PanelRightOpen size={19} /> : <PanelRightClose size={19} />}</button>
+          <button type="button" className="iv2-icon-button iv2-mobile-control" aria-label="Open interview information"
+            aria-haspopup="dialog" onClick={() => setInfoDrawerOpen(true)}><Info size={18} /></button>
+          <button type="button" className="iv2-button iv2-topbar-new" title="New interview" onClick={newInterview} disabled={busy || loading}>
+            <Plus size={16} /><span>New interview</span></button>
           <EmployeeProfileMenu placement="header" profileClassName="iv2-mobile-profile" />
         </div>
       </header>
@@ -291,8 +307,9 @@ export default function AIInterviewStudio() {
       </section>}
     </main>
 
-    <InterviewInfoPanel session={active} onSourceDetails={openSourceDetails}
-      onInterviewDetails={openInterviewDetails} />
+    {!layout.rightCollapsed && <PanelResizeHandle side="right" width={layout.rightWidth} onResize={resize} />}
+    {!layout.rightCollapsed && <InterviewInfoPanel session={active} onSourceDetails={openSourceDetails}
+      onInterviewDetails={openInterviewDetails} />}
 
     <WorkspaceDialog open={sourcePickerOpen} title="Start a new interview" className="iv2-source-dialog"
       onClose={() => setSourcePickerOpen(false)}>

@@ -10,14 +10,14 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import EmployeeProfileMenu from '../components/common/EmployeeProfileMenu';
+import InterviewAnalytics from '../features/interview/components/InterviewAnalytics';
+import useInterviewAnalytics from '../features/interview/utils/useInterviewAnalytics';
 import './employee.css';
 import './employee-dashboard-analytics.css';
 
 const metrics = [
   {
     title: 'AI INTERVIEWS',
-    value: '0',
-    description: 'No active sessions',
     action: 'Open Studio',
     icon: MessageSquare,
     type: 'blue',
@@ -50,6 +50,7 @@ const metrics = [
 
 function EmployeeDashboardAnalytics() {
   const navigate = useNavigate();
+  const { state: interviews, retry: retryInterviews } = useInterviewAnalytics();
 
   return (
     <div className="analytics-page">
@@ -135,9 +136,13 @@ function EmployeeDashboardAnalytics() {
                     </div>
                   </div>
 
-                  <strong className="metric-value">{metric.value}</strong>
+                  <strong className="metric-value">{metric.title === 'AI INTERVIEWS'
+                    ? interviews.loading || interviews.error ? '—' : interviews.sessions.length
+                    : metric.value}</strong>
 
-                  <p>{metric.description}</p>
+                  <p>{metric.title === 'AI INTERVIEWS'
+                    ? interviews.loading ? 'Loading interviews...' : interviews.error ? 'Interviews unavailable' : 'Total interviews'
+                    : metric.description}</p>
 
                   <div className="metric-divider" />
 
@@ -146,7 +151,7 @@ function EmployeeDashboardAnalytics() {
                     type="button"
                     onClick={() => {
                       if (metric.action === 'Open Studio') {
-                        navigate('/employee');
+                        navigate('/employee/studio/ai-interview');
                       }
 
                       if (metric.action === 'Start Learning') {
@@ -268,38 +273,7 @@ function EmployeeDashboardAnalytics() {
             </div>
           </section>
 
-          <section className="dashboard-panel interview-participation">
-            <div className="panel-header">
-              <div>
-                <h3>AI INTERVIEW PARTICIPATION</h3>
-              </div>
-
-              <span className="participation-status">Not Started</span>
-            </div>
-
-            <div className="participation-empty">
-              <div className="participation-icon">
-                <MessageSquare size={19} />
-              </div>
-
-              <div>
-                <strong>No interview sessions yet</strong>
-
-                <p>
-                  Start an AI Interview Studio session to capture
-                  operational realities and daily workarounds.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => navigate('/employee/studio/ai-interview')}
-              >
-                Open Interview Studio
-                <ArrowUpRight size={14} />
-              </button>
-            </div>
-          </section>
+          <InterviewAnalytics state={interviews} navigate={navigate} onRetry={retryInterviews} />
         </main>
       </div>
     </div>
